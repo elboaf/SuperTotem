@@ -190,6 +190,7 @@ All fallback settings are saved between sessions.
 | Command | Description |
 |---|---|
 | `/stchecksw` | Check SuperWoW availability and version |
+| `/stchecknp` | Check Nampower availability, version, multi-totem mode, and cast confirmation status |
 | `/sttotempos` | Print current tracked totem positions |
 | `/stcheckbuffs` | Print active totem buff status |
 | `/stl [name]` | Set follow target by name |
