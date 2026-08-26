@@ -85,6 +85,23 @@ local function DetectNampower()
     nampowerVersion = tostring(major).."."..tostring(minor or 0).."."..tostring(patch or 0)
     return true
 end
+
+ST_BUFF_TEXTURE_LOOKUP = {
+    ["Water Shield"]="interface\\icons\\ability_shaman_watershield",
+    ["Lightning Shield"]="interface\\icons\\spell_nature_lightningshield",
+    ["Earth Shield"]="interface\\icons\\spell_nature_skinofearth",
+    ["Strength of Earth"]="interface\\icons\\spell_nature_earthbindtotem",
+    ["Stoneskin"]="interface\\icons\\spell_nature_stoneskintotem",
+    ["Flametongue Totem"]="interface\\icons\\spell_nature_guardianward",
+    ["Frost Resistance"]="interface\\icons\\spell_frostresistancetotem_01",
+    ["Fire Resistance"]="interface\\icons\\spell_fireresistancetotem_01",
+    ["Windfury Totem"]="interface\\icons\\spell_nature_windfury",
+    ["Grace of Air"]="interface\\icons\\spell_nature_invisibilitytotem",
+    ["Nature Resistance"]="interface\\icons\\spell_nature_natureresistancetotem",
+    ["Windwall Totem"]="interface\\icons\\spell_nature_earthbind",
+    ["Mana Spring"]="interface\\icons\\spell_nature_manaregentotem",
+    ["Healing Stream"]="interface\\icons\\inv_spear_04",
+};
 local totemUnitIds = {}
 local totemPositions = { air=nil, fire=nil, earth=nil, water=nil }
 local RANGE_CHECK_INTERVAL = 2.0
@@ -99,11 +116,13 @@ local TOTEM_RANGE_OVERRIDE = {
 local function HasBuff(buffName, unit)
     if not buffName or not unit then return false end
     local spellId = SPELL_ID_LOOKUP[buffName];
-    if not spellId or spellId == 0 then return false end
+    local expectedTexture = ST_BUFF_TEXTURE_LOOKUP[buffName];
+    if not spellId and not expectedTexture then return false end
     for i = 1, 32 do
         local texture, index, buffSpellId = UnitBuff(unit, i);
         if not texture then break end
         if buffSpellId and buffSpellId == spellId then return true end
+        if expectedTexture and string.lower(texture) == expectedTexture then return true end
     end
     return false;
 end
@@ -144,6 +163,55 @@ local TOTEM_DEFINITIONS = {
 -- "Totemic Recall" is also indexed in spellNameToIndex for UseAction support.
 local spellIdToTotem   = {};
 local spellNameToIndex = {};
+ST_LocalizedSpellNameToCanonical = {};
+ST_CanonicalToLocalizedSpellName = {};
+
+-- Defined below with the rest of the icon metadata.  Totem spell textures are
+-- locale-independent, so they are the bridge between localized spellbook names
+-- and the addon's stable English keys.
+local TOTEM_TEXTURE_TO_NAME;
+
+-- Other spells cast internally by SuperTotem. Their icon paths are stable
+-- across client languages and let BPCast use the spellbook index as well.
+ST_GENERIC_CAST_TEXTURE_TO_NAME = {
+    ["interface\\icons\\ability_shaman_watershield"]    = "Water Shield",
+    ["interface\\icons\\spell_nature_lightningshield"] = "Lightning Shield",
+    ["interface\\icons\\spell_nature_skinofearth"]     = "Earth Shield",
+    ["interface\\icons\\spell_nature_chainlightning"]  = "Chain Lightning",
+    ["interface\\icons\\spell_nature_lightning"]       = "Lightning Bolt",
+};
+ST_INDEXED_CAST_SPELLS = {
+    ["Water Shield"] = true, ["Lightning Shield"] = true, ["Earth Shield"] = true,
+    ["Chain Lightning"] = true, ["Lightning Bolt"] = true,
+};
+
+-- One stable spell ID per base spell. SuperWoW's SpellInfo and Nampower's
+-- GetSpellNameAndRankForId return the client-localized name, which resolves the
+-- few spells that share an icon (notably Flametongue/Frostbrand weapon vs totem).
+ST_CANONICAL_SPELL_ID_SEEDS = {
+    ["Strength of Earth Totem"]=8075, ["Stoneskin Totem"]=8071, ["Tremor Totem"]=8143,
+    ["Stoneclaw Totem"]=5730, ["Earthbind Totem"]=2484, ["Flametongue Totem"]=8227,
+    ["Frost Resistance Totem"]=8181, ["Fire Nova Totem"]=1535, ["Searing Totem"]=3599,
+    ["Magma Totem"]=8190, ["Windfury Totem"]=8512, ["Grace of Air Totem"]=8835,
+    ["Nature Resistance Totem"]=10595, ["Grounding Totem"]=8177, ["Sentry Totem"]=6495,
+    ["Windwall Totem"]=15107, ["Tranquil Air Totem"]=25908, ["Mana Spring Totem"]=5675,
+    ["Healing Stream Totem"]=5394, ["Fire Resistance Totem"]=8184,
+    ["Poison Cleansing Totem"]=8166, ["Disease Cleansing Totem"]=8170,
+    ["Rockbiter Weapon"]=8017, ["Windfury Weapon"]=8232, ["Flametongue Weapon"]=8024,
+    ["Frostbrand Weapon"]=8033, ["Water Shield"]=51536, ["Lightning Shield"]=324,
+    ["Earth Shield"]=51526, ["Chain Lightning"]=421, ["Lightning Bolt"]=403,
+};
+
+ST_TOTEM_WORD_BY_LOCALE = {
+    enUS="Totem", enGB="Totem", deDE="Totem", frFR="Totem", ptBR="Totem",
+    esES="Tótem", esMX="Tótem", ruRU="Тотем", koKR="토템",
+    zhCN="图腾", zhTW="圖騰",
+};
+
+function ST_LocalizedNameLooksLikeTotem(spellName)
+    local marker = ST_TOTEM_WORD_BY_LOCALE[GetLocale and GetLocale() or "enUS"] or "Totem";
+    return spellName and string.find(spellName, marker, 1, true) and true or false;
+end
 
 -- Weapon imbue spells: canonical name -> icon path.
 -- Populated from the spellbook at VARIABLES_LOADED; only trained spells appear.
@@ -207,30 +275,83 @@ local serverImbueNameToCanonical = {
 local function BuildSpellIndex()
     spellIdToTotem         = {};
     spellNameToIndex       = {};
+    ST_LocalizedSpellNameToCanonical = {};
+    ST_CanonicalToLocalizedSpellName = {};
     weaponImbueNameToIndex = {};
     -- Don't wipe serverImbueNameToCanonical — it's pre-seeded with known server names.
     -- Just add any spellbook names we find on top.
+    local localizedCanonicalByName = {};
+    for canonical, spellId in pairs(ST_CANONICAL_SPELL_ID_SEEDS) do
+        local localizedName = nil;
+        if SpellInfo then localizedName = SpellInfo(spellId) end
+        if not localizedName and GetSpellNameAndRankForId then
+            localizedName = GetSpellNameAndRankForId(spellId);
+        end
+        if localizedName then localizedCanonicalByName[localizedName] = canonical end
+    end
+
     local i = 1;
     while true do
         local n = GetSpellName(i, BOOKTYPE_SPELL);
         if not n then break end
 
         local tex = GetSpellTexture(i, BOOKTYPE_SPELL);
+        local seededCanonical = localizedCanonicalByName[n];
+        local nameLooksLikeTotem = ST_LocalizedNameLooksLikeTotem(n);
         if tex then
-            local canonical = WEAPON_IMBUE_TEXTURE_TO_NAME[string.lower(tex)];
-            if canonical then
-                weaponImbueNameToIndex[canonical] = i;
-                serverImbueNameToCanonical[n] = canonical; -- adds spellbook name e.g. "Windfury 4"
+            local lowerTex = string.lower(tex);
+            local imbueCanonical = WEAPON_IMBUE_TEXTURE_TO_NAME[lowerTex];
+            if seededCanonical and WEAPON_IMBUE_DEFS[seededCanonical] then
+                imbueCanonical = seededCanonical;
+            elseif seededCanonical then
+                imbueCanonical = nil;
+            elseif nameLooksLikeTotem then
+                imbueCanonical = nil;
+            end
+            if imbueCanonical then
+                weaponImbueNameToIndex[imbueCanonical] = i;
+                serverImbueNameToCanonical[n] = imbueCanonical; -- adds localized/ranked spellbook name
+            end
+
+            local totemCanonical = TOTEM_TEXTURE_TO_NAME and TOTEM_TEXTURE_TO_NAME[lowerTex];
+            if seededCanonical and TOTEM_DEFINITIONS[seededCanonical] then
+                totemCanonical = seededCanonical;
+            elseif seededCanonical and not TOTEM_DEFINITIONS[seededCanonical] then
+                totemCanonical = nil;
+            elseif not nameLooksLikeTotem and totemCanonical ~= "Totemic Recall" then
+                totemCanonical = nil;
+            end
+            if totemCanonical == "Totemic Recall" then
+                spellNameToIndex["Totemic Recall"] = i;
+                ST_LocalizedSpellNameToCanonical[n] = "Totemic Recall";
+                ST_CanonicalToLocalizedSpellName["Totemic Recall"] = n;
+            elseif totemCanonical then
+                spellIdToTotem[i] = totemCanonical;
+                spellNameToIndex[totemCanonical] = i;
+                ST_LocalizedSpellNameToCanonical[n] = totemCanonical;
+                ST_CanonicalToLocalizedSpellName[totemCanonical] = n;
+            end
+
+            local genericCanonical = ST_GENERIC_CAST_TEXTURE_TO_NAME[lowerTex];
+            if seededCanonical and ST_INDEXED_CAST_SPELLS[seededCanonical] then genericCanonical = seededCanonical end
+            if genericCanonical then
+                spellNameToIndex[genericCanonical] = i;
+                ST_LocalizedSpellNameToCanonical[n] = genericCanonical;
+                ST_CanonicalToLocalizedSpellName[genericCanonical] = n;
             end
         end
 
-        -- Exact match first
-        if TOTEM_DEFINITIONS[n] then
+        -- Name matching remains as a fallback for servers with non-standard
+        -- textures.  The texture path above is what makes normal clients locale
+        -- independent.
+        if TOTEM_DEFINITIONS[n] and not spellIdToTotem[i] then
             spellIdToTotem[i]   = n;
             spellNameToIndex[n] = i;
+            ST_LocalizedSpellNameToCanonical[n] = n;
+            ST_CanonicalToLocalizedSpellName[n] = n;
         elseif n == "Totemic Recall" then
             spellNameToIndex["Totemic Recall"] = i;
-        else
+        elseif not spellIdToTotem[i] then
             -- Fuzzy: handles rank suffixes and minor whitespace differences.
             local lowerN = string.lower(n);
             for k in pairs(TOTEM_DEFINITIONS) do
@@ -241,6 +362,8 @@ local function BuildSpellIndex()
                        string.find(lowerK, lowerN, 1, true) == 1 then
                         spellIdToTotem[i]   = k;
                         spellNameToIndex[k] = i;
+                        ST_LocalizedSpellNameToCanonical[n] = k;
+                        ST_CanonicalToLocalizedSpellName[k] = n;
                         break;
                     end
                 end
@@ -252,7 +375,7 @@ end
 
 -- Reverse lookup: texture path (lowercase) -> totem name
 -- Used by the UseAction hook since vanilla has no GetActionType/GetActionInfo
-local TOTEM_TEXTURE_TO_NAME = {
+TOTEM_TEXTURE_TO_NAME = {
     ["interface\\icons\\spell_nature_earthbindtotem"]        = "Strength of Earth Totem",
     ["interface\\icons\\spell_nature_stoneskintotem"]        = "Stoneskin Totem",
     ["interface\\icons\\spell_nature_tremortotem"]           = "Tremor Totem",
@@ -318,9 +441,21 @@ end
 local bpInternalCast = false;
 
 local function BPCast(spellName, onSelf)
+    local spellIndex = spellNameToIndex[spellName] or weaponImbueNameToIndex[spellName];
+    if (TOTEM_DEFINITIONS[spellName] or WEAPON_IMBUE_DEFS[spellName] or ST_INDEXED_CAST_SPELLS[spellName]) and not spellIndex then
+        DEFAULT_CHAT_FRAME:AddMessage("SuperTotem: Cannot cast "..spellName.." - spell not found in your spellbook.", 1, 0.3, 0.3);
+        return false;
+    end
     bpInternalCast = true;
-    CastSpellByName(spellName, onSelf);
+    if spellIndex then
+        -- Spellbook indices are locale-independent. CastSpellByName requires the
+        -- localized client name and silently fails when given our canonical key.
+        CastSpell(spellIndex, BOOKTYPE_SPELL);
+    else
+        CastSpellByName(spellName, onSelf);
+    end
     bpInternalCast = false;
+    return true;
 end
 
 -- Forward declarations
@@ -340,6 +475,8 @@ local function HandleExternalSpellName(spellName)
     local resolvedName = nil;
     if TOTEM_DEFINITIONS[cleanName] then
         resolvedName = cleanName;
+    elseif ST_LocalizedSpellNameToCanonical[cleanName] then
+        resolvedName = ST_LocalizedSpellNameToCanonical[cleanName];
     elseif cleanName == "Totemic Recall" then
         -- handled below
     else
@@ -451,6 +588,30 @@ local totemState = InitializeTotemState();
 -- Cleared when the unit is confirmed or the slot times out via PHASE 3.
 local pendingCastByElement = {}; -- element (lowercase) -> { spell=..., castTime=... }
 
+function ST_StartVerifiedTotemTimer(totem)
+    if not totem or not totem.spell or not ST_TotemBar_StartTimer then return end
+    local elementKey = string.upper(string.sub(totem.element,1,1))..string.sub(totem.element,2);
+    ST_TotemBar_StartTimer(elementKey, totem.spell);
+end
+
+function ST_RecordTotemCastAttempt(element, spellName, castTime)
+    if not element or not spellName then return end
+    local lowerElement = string.lower(element);
+    pendingCastByElement[lowerElement] = { spell=spellName, castTime=castTime };
+    for i, totem in ipairs(totemState) do
+        if totem.element == lowerElement then
+            totemState[i].spell = spellName;
+            totemState[i].buff = TOTEM_DEFINITIONS[spellName] and TOTEM_DEFINITIONS[spellName].buff;
+            totemState[i].locallyVerified = true;
+            totemState[i].serverVerified = false;
+            totemState[i].localVerifyTime = castTime;
+            totemState[i].unitId = nil;
+            totemPositions[lowerElement] = nil;
+            break;
+        end
+    end
+end
+
 local swFrame = CreateFrame("Frame")
 swFrame:RegisterEvent("UNIT_MODEL_CHANGED")
 
@@ -482,11 +643,7 @@ swFrame:SetScript("OnEvent", function()
     if not unitId then return end
     local unitName = UnitName(unitId)
     if not unitName then return end
-    if not (string.find(unitName, "Totem") and UnitName(unitId.."owner") == UnitName("player")) then return end
-
-    if settings.DEBUG_MODE then
-        DEFAULT_CHAT_FRAME:AddMessage("SuperTotem: SuperWoW detected our totem: "..unitName, 0,1,0)
-    end
+    if UnitName(unitId.."owner") ~= UnitName("player") then return end
 
     local tx, ty = UnitPosition(unitId)
 
@@ -495,9 +652,17 @@ swFrame:SetScript("OnEvent", function()
     local matchedElement = nil;
     local matchedSpell   = nil;
 
-    -- Primary: find the pending entry whose spell name appears in the unit name
+    local function UnitNameMatchesSpell(spellName)
+        if not spellName then return false end
+        local localizedName = ST_CanonicalToLocalizedSpellName[spellName];
+        return string.find(unitName, spellName, 1, true) or
+               (localizedName and string.find(unitName, localizedName, 1, true));
+    end
+
+    -- Match using the localized spellbook name (or the canonical name on an
+    -- English client). This also distinguishes totems from other owned units.
     for el, pending in pairs(pendingCastByElement) do
-        if pending.spell and string.find(unitName, pending.spell, 1, true) then
+        if UnitNameMatchesSpell(pending.spell) then
             matchedElement = el;
             matchedSpell   = pending.spell;
             break;
@@ -511,7 +676,7 @@ swFrame:SetScript("OnEvent", function()
         for i, totem in ipairs(totemState) do
             if totem.locallyVerified and not totem.serverVerified then
                 local expectedName = totem.spell;
-                if expectedName and string.find(unitName, expectedName, 1, true) then
+                if UnitNameMatchesSpell(expectedName) then
                     matchedElement = totem.element;
                     matchedSpell   = totem.spell;
                     break;
@@ -527,6 +692,10 @@ swFrame:SetScript("OnEvent", function()
         return;
     end
 
+    if settings.DEBUG_MODE then
+        DEFAULT_CHAT_FRAME:AddMessage("SuperTotem: SuperWoW detected our totem: "..unitName, 0,1,0)
+    end
+
     -- Clear the pending entry now that we have confirmation
     pendingCastByElement[matchedElement] = nil;
 
@@ -536,15 +705,29 @@ swFrame:SetScript("OnEvent", function()
             totemState[i].serverVerified = true
             totemState[i].unitId = unitId
             if tx and ty then totemPositions[matchedElement] = { x=tx, y=ty } end
-            if ST_TotemBar_StartTimer then
-                local elCap = string.upper(string.sub(matchedElement,1,1))..string.sub(matchedElement,2);
-                ST_TotemBar_StartTimer(elCap, totem.spell);
-            end
+            ST_StartVerifiedTotemTimer(totemState[i]);
             if ST_TotemBar_RefreshIcons then ST_TotemBar_RefreshIcons() end
             if settings.DEBUG_MODE then
                 DEFAULT_CHAT_FRAME:AddMessage("SuperTotem: Matched "..matchedElement.." totem via SuperWoW ("..matchedSpell..")", 0,1,0)
             end
             break
+        end
+    end
+end)
+
+-- Stock clients have no totem unit IDs. Confirm buff-bearing totems when their
+-- aura arrives; buffless totems cannot be verified without SuperWoW and therefore
+-- deliberately receive no speculative timer.
+ST_AuraVerifyFrame = CreateFrame("Frame");
+ST_AuraVerifyFrame:RegisterEvent("PLAYER_AURAS_CHANGED");
+ST_AuraVerifyFrame:SetScript("OnEvent", function()
+    if superwowEnabled then return end
+    for i, totem in ipairs(totemState) do
+        if totem.locallyVerified and not totem.serverVerified and totem.buff and HasBuff(totem.buff, "player") then
+            totemState[i].serverVerified = true;
+            pendingCastByElement[totem.element] = nil;
+            ST_StartVerifiedTotemTimer(totemState[i]);
+            PrintMessage(totem.buff.." confirmed active.");
         end
     end
 end)
@@ -613,10 +796,11 @@ local function CheckAndRefreshShield()
     -- Detect active shield purely by spellId via HasBuff -- no charge counting
     local shieldActive = HasBuff(shieldSpell, "player");
     if not shieldActive then
-        BPCast(shieldSpell);
-        PrintShieldMessage(shieldSpell.." not active -- casting");
-        lastTotemCastTime = currentTime;
-        return true;
+        if BPCast(shieldSpell) then
+            PrintShieldMessage(shieldSpell.." not active -- casting");
+            lastTotemCastTime = currentTime;
+            return true;
+        end
     end
     return false;
 end
@@ -785,10 +969,11 @@ local function DropTotems()
     end
 
     if settings.AUTO_SHIELD_MODE and not HasBuff(settings.SHIELD_TYPE, 'player') then
-        BPCast(settings.SHIELD_TYPE);
-        PrintMessage("Casting "..settings.SHIELD_TYPE..".");
-        lastTotemCastTime = currentTime;
-        return;
+        if BPCast(settings.SHIELD_TYPE) then
+            PrintMessage("Casting "..settings.SHIELD_TYPE..".");
+            lastTotemCastTime = currentTime;
+            return;
+        end
     end
 
     local cleansingTotemSpell = nil;
@@ -860,17 +1045,15 @@ local function DropTotems()
         elseif settings.ZG_MODE and totem.element == "water" and totem.spell == "Poison Cleansing Totem" then isCleansingTotem = true end
 
         if isCleansingTotem then
-            BPCast(totem.spell);
-            RegisterPendingCast(totem.element, totem.spell);
-            if ST_TotemBar_StartTimer then
-                local el = string.upper(string.sub(totem.element,1,1))..string.sub(totem.element,2);
-                ST_TotemBar_StartTimer(el, totem.spell);
-            end
+            local castSubmitted = BPCast(totem.spell);
+            if castSubmitted then RegisterPendingCast(totem.element, totem.spell) end
             PrintMessage("Casting "..totem.spell.." (forced recast for cleanse pulse).");
-            totemState[i].locallyVerified = true; totemState[i].localVerifyTime = currentTime;
-            totemState[i].unitId = nil; totemPositions.water = nil;
-            lastTotemCastTime = currentTime;
-            if not nampowerEnabled then return end
+            if castSubmitted then
+                totemState[i].locallyVerified = true; totemState[i].localVerifyTime = currentTime;
+                totemState[i].unitId = nil; totemPositions.water = nil;
+                lastTotemCastTime = currentTime;
+                if not nampowerEnabled then return end
+            end
         elseif not totem.locallyVerified then
             if not totem.spell or totem.spell == "" then
                 totemState[i].locallyVerified = true; totemState[i].serverVerified = true;
@@ -879,35 +1062,31 @@ local function DropTotems()
                 local fb = GetFallback(totem.element);
                 if fb and not IsOnCooldown(fb) then
                     -- Primary is on cooldown; drop fallback instead
-                    BPCast(fb);
-                    RegisterPendingCast(totem.element, fb);
-                    if ST_TotemBar_StartTimer then
-                        local el = string.upper(string.sub(totem.element,1,1))..string.sub(totem.element,2);
-                        ST_TotemBar_StartTimer(el, fb);
-                    end
+                    local castSubmitted = BPCast(fb);
+                    if castSubmitted then RegisterPendingCast(totem.element, fb) end
                     PrintMessage("Primary "..totem.spell.." on cooldown, casting fallback "..fb..".");
-                    totemState[i].spell = fb;
-                    totemState[i].buff  = TOTEM_DEFINITIONS[fb] and TOTEM_DEFINITIONS[fb].buff;
-                    totemState[i].locallyVerified = true; totemState[i].localVerifyTime = currentTime;
-                    totemState[i].unitId = nil; totemPositions[totem.element] = nil;
-                    lastTotemCastTime = currentTime;
-                    if not nampowerEnabled then return end
+                    if castSubmitted then
+                        totemState[i].spell = fb;
+                        totemState[i].buff  = TOTEM_DEFINITIONS[fb] and TOTEM_DEFINITIONS[fb].buff;
+                        totemState[i].locallyVerified = true; totemState[i].localVerifyTime = currentTime;
+                        totemState[i].unitId = nil; totemPositions[totem.element] = nil;
+                        lastTotemCastTime = currentTime;
+                        if not nampowerEnabled then return end
+                    end
                 else
                     -- No fallback or fallback also on cooldown: leave unverified, continue to next slot
                     PrintMessage("Skipping "..totem.spell.." (on cooldown, no fallback ready)");
                 end
             else
-                BPCast(totem.spell);
-                RegisterPendingCast(totem.element, totem.spell);
-                if ST_TotemBar_StartTimer then
-                    local el = string.upper(string.sub(totem.element,1,1))..string.sub(totem.element,2);
-                    ST_TotemBar_StartTimer(el, totem.spell);
-                end
+                local castSubmitted = BPCast(totem.spell);
+                if castSubmitted then RegisterPendingCast(totem.element, totem.spell) end
                 PrintMessage("Casting "..totem.spell..".");
-                totemState[i].locallyVerified = true; totemState[i].localVerifyTime = currentTime;
-                totemState[i].unitId = nil; totemPositions[totem.element] = nil;
-                lastTotemCastTime = currentTime;
-                if not nampowerEnabled then return end
+                if castSubmitted then
+                    totemState[i].locallyVerified = true; totemState[i].localVerifyTime = currentTime;
+                    totemState[i].unitId = nil; totemPositions[totem.element] = nil;
+                    lastTotemCastTime = currentTime;
+                    if not nampowerEnabled then return end
+                end
             end
         end
     end
@@ -931,6 +1110,8 @@ local function DropTotems()
                     if UnitExists(totem.unitId) and UnitName(totem.unitId.."owner") == UnitName("player") then
                         PrintMessage(totem.element.." totem confirmed via SuperWoW")
                         totemState[i].serverVerified = true
+                        pendingCastByElement[totem.element] = nil;
+                        ST_StartVerifiedTotemTimer(totemState[i]);
                     else
                         PrintMessage(totem.element.." unitId invalid - resetting")
                         totemState[i].unitId = nil; totemState[i].serverVerified = false;
@@ -961,6 +1142,8 @@ local function DropTotems()
                     if HasBuff(totem.buff, 'player') then
                         PrintMessage(totem.buff.." confirmed active.");
                         totemState[i].serverVerified = true;
+                        pendingCastByElement[totem.element] = nil;
+                        ST_StartVerifiedTotemTimer(totemState[i]);
                     else
                         local t = currentTime - totem.localVerifyTime;
                         if t > TOTEM_VERIFICATION_TIME then
@@ -1091,9 +1274,10 @@ local function HealPartyMembers()
                 if UnitName(followTarget.."target") then
                     AssistUnit(followTarget);
                     BPCast("Chain Lightning");
-                    BPCast("Fire Nova Totem");
-                    pendingCastByElement["fire"] = { spell="Fire Nova Totem", castTime=GetTime() };
-                    if ST_TotemBar_StartTimer then ST_TotemBar_StartTimer("Fire","Fire Nova Totem") end
+                    local fireCastTime = GetTime();
+                    if BPCast("Fire Nova Totem") then
+                        ST_RecordTotemCastAttempt("fire", "Fire Nova Totem", fireCastTime);
+                    end
                     lastFireNovaCastTime = GetTime();
                     BPCast("Lightning Bolt");
                 else
@@ -1463,17 +1647,10 @@ local function DropFireTotem()
     end
     if fireActive then return end
 
-    BPCast(fireSpell);
-    pendingCastByElement["fire"] = { spell=fireSpell, castTime=currentTime };
-    if ST_TotemBar_StartTimer then ST_TotemBar_StartTimer("Fire",fireSpell) end
-    for i,totem in ipairs(totemState) do
-        if totem.element=="fire" then
-            totemState[i].spell=fireSpell; totemState[i].locallyVerified=true;
-            totemState[i].localVerifyTime=currentTime; totemState[i].serverVerified=false;
-            totemState[i].unitId=nil; totemPositions.fire=nil; break
-        end
+    if BPCast(fireSpell) then
+        ST_RecordTotemCastAttempt("fire", fireSpell, currentTime);
+        lastTotemCastTime = currentTime;
     end
-    lastTotemCastTime = currentTime;
 end
 
 SLASH_STBUFF1="/stbuff";           SlashCmdList["STBUFF"]=DropTotems;
@@ -2167,9 +2344,10 @@ do
         activeBtn:SetScript("OnClick",function()
             local ts=timerState[elementKey];
             if ts and ts.totemName then
-                BPCast(ts.totemName);
-                pendingCastByElement[string.lower(elementKey)] = { spell=ts.totemName, castTime=GetTime() };
-                ST_TotemBar_StartTimer(elementKey,ts.totemName);
+                local castTime = GetTime();
+                if BPCast(ts.totemName) then
+                    ST_RecordTotemCastAttempt(elementKey, ts.totemName, castTime);
+                end
             end
         end);
         activeBtn:SetScript("OnEnter",function() local ts=timerState[elementKey]; if ts and ts.totemName then ShowSpellTip(activeBtn,ts.totemName) end end);
@@ -2388,9 +2566,10 @@ do
             else
                 local cur=GetCurrentTotem(dbKey);
                 if cur then
-                    BPCast(cur);
-                    pendingCastByElement[string.lower(elementKey)] = { spell=cur, castTime=GetTime() };
-                    ST_TotemBar_StartTimer(elementKey,cur);
+                    local castTime = GetTime();
+                    if BPCast(cur) then
+                        ST_RecordTotemCastAttempt(elementKey, cur, castTime);
+                    end
                 else DEFAULT_CHAT_FRAME:AddMessage("SuperTotem: No "..elementKey.." totem selected.") end
             end
         end);
