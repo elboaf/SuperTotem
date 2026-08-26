@@ -2,7 +2,7 @@
 ## Title: SuperTotem
 ## Notes: Totem and shield manager for Shaman with optional SuperWoW and Nampower support.
 ## Author: 
-## Version: 1.0.4.11
+## Version: 1.0.4.15
 ## SavedVariables: SuperTotemDB
 ## OptionalDeps: pfUI
 

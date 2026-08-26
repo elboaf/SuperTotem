@@ -614,7 +614,9 @@ function ST_RecordTotemCastAttempt(element, spellName, castTime)
         if totem.element == lowerElement then
             totemState[i].spell = spellName;
             totemState[i].buff = TOTEM_DEFINITIONS[spellName] and TOTEM_DEFINITIONS[spellName].buff;
-            totemState[i].locallyVerified = true;
+            -- Nampower submissions are only attempts until SPELL_CAST_EVENT says
+            -- the server accepted them. This avoids false three-second locks.
+            totemState[i].locallyVerified = not nampowerEnabled;
             totemState[i].serverVerified = false;
             totemState[i].localVerifyTime = castTime;
             totemState[i].unitId = nil;
@@ -624,6 +626,49 @@ function ST_RecordTotemCastAttempt(element, spellName, castTime)
     end
 end
 
+function ST_ClearFailedTotemCast(spellName)
+    local def = spellName and TOTEM_DEFINITIONS[spellName];
+    if not def then return end
+    for i, totem in ipairs(totemState) do
+        local pending = pendingCastByElement[def.element];
+        if totem.element == def.element and not totem.serverVerified and
+           totem.spell == spellName and
+           (totem.locallyVerified or (pending and pending.spell == spellName)) then
+            totemState[i].locallyVerified = false;
+            totemState[i].serverVerified = false;
+            totemState[i].localVerifyTime = 0;
+            totemState[i].unitId = nil;
+            totemPositions[def.element] = nil;
+            pendingCastByElement[def.element] = nil;
+            lastTotemCastTime = GetTime() - TOTEM_CAST_DELAY;
+            lastAllTotemsActiveTime = 0;
+            PrintMessage(spellName.." cast failed - ready to retry.");
+            break;
+        end
+    end
+end
+
+function ST_TotemCastBlockedByPlayerForm()
+    if IsMounted and IsMounted() then return true end
+    if GetShapeshiftForm then
+        local form = GetShapeshiftForm();
+        if form and form > 0 then return true end
+    end
+    return false
+end
+
+function ST_ClearAllUnverifiedTotemCasts()
+    for i, totem in ipairs(totemState) do
+        if totem.locallyVerified and not totem.serverVerified then
+            totemState[i].locallyVerified = false;
+            totemState[i].localVerifyTime = 0;
+            totemState[i].unitId = nil;
+            pendingCastByElement[totem.element] = nil;
+        end
+    end
+    lastTotemCastTime = GetTime() - TOTEM_CAST_DELAY;
+end
+
 function ST_EnableNampowerCastConfirmation()
     if ST_NampowerCastFrame then return end
     ST_NampowerCastFrame = CreateFrame("Frame");
@@ -631,13 +676,19 @@ function ST_EnableNampowerCastConfirmation()
     ST_NampowerCastFrame:SetScript("OnEvent", function()
         local success = arg1;
         local spellId = arg2;
-        if success ~= 1 then return end
         local spellName = ST_SpellCastIdToTotem[spellId];
         local def = spellName and TOTEM_DEFINITIONS[spellName];
         if not def then return end
+        if success ~= 1 then
+            ST_ClearFailedTotemCast(spellName);
+            return;
+        end
 
         for i, totem in ipairs(totemState) do
-            if totem.element == def.element and totem.locallyVerified and totem.spell == spellName then
+            local pending = pendingCastByElement[def.element];
+            if totem.element == def.element and totem.spell == spellName and
+               (totem.locallyVerified or (pending and pending.spell == spellName)) then
+                totemState[i].locallyVerified = true;
                 totemState[i].serverVerified = true;
                 -- Keep the pending entry when SuperWoW is active so its later
                 -- unit event can still attach the GUID and position.
@@ -740,6 +791,7 @@ swFrame:SetScript("OnEvent", function()
     -- Update totemState for this element
     for i, totem in ipairs(totemState) do
         if totem.element == matchedElement then
+            totemState[i].locallyVerified = true
             totemState[i].serverVerified = true
             totemState[i].unitId = unitId
             if tx and ty then totemPositions[matchedElement] = { x=tx, y=ty } end
@@ -766,6 +818,21 @@ ST_AuraVerifyFrame:SetScript("OnEvent", function()
             pendingCastByElement[totem.element] = nil;
             ST_StartVerifiedTotemTimer(totemState[i]);
             PrintMessage(totem.buff.." confirmed active.");
+        end
+    end
+end)
+
+-- Vanilla exposes cast failure without a spell ID. Non-Nampower mode submits
+-- only one totem at a time, so the single pending entry can be safely reset.
+ST_SpellFailureFrame = CreateFrame("Frame");
+ST_SpellFailureFrame:RegisterEvent("SPELLCAST_FAILED");
+ST_SpellFailureFrame:RegisterEvent("SPELLCAST_INTERRUPTED");
+ST_SpellFailureFrame:SetScript("OnEvent", function()
+    if nampowerEnabled then return end
+    for element, pending in pairs(pendingCastByElement) do
+        if pending and pending.spell then
+            ST_ClearFailedTotemCast(pending.spell);
+            return;
         end
     end
 end)
@@ -906,6 +973,14 @@ end
 
 local function DropTotems()
     local currentTime = GetTime();
+    -- Casting while mounted or in Ghost Wolf only cancels the form on these
+    -- clients; no totem is created. Do not create pending state that blocks the
+    -- next macro press while waiting for a confirmation that can never arrive.
+    if ST_TotemCastBlockedByPlayerForm() then
+        ST_ClearAllUnverifiedTotemCasts();
+        PrintMessage("Totem cast deferred until mount/form is cleared.");
+        return;
+    end
     if superwowEnabled and CheckTotemRange() then lastAllTotemsActiveTime = 0 end
     if CheckAndRefreshShield() then return end
     -- In Nampower mode the imbue may itself trigger the GCD, so defer it until
@@ -1087,7 +1162,7 @@ local function DropTotems()
             if castSubmitted then RegisterPendingCast(totem.element, totem.spell) end
             PrintMessage("Casting "..totem.spell.." (forced recast for cleanse pulse).");
             if castSubmitted then
-                totemState[i].locallyVerified = true; totemState[i].localVerifyTime = currentTime;
+                totemState[i].locallyVerified = not nampowerEnabled; totemState[i].localVerifyTime = currentTime;
                 totemState[i].unitId = nil; totemPositions.water = nil;
                 lastTotemCastTime = currentTime;
                 if not nampowerEnabled then return end
@@ -1106,7 +1181,7 @@ local function DropTotems()
                     if castSubmitted then
                         totemState[i].spell = fb;
                         totemState[i].buff  = TOTEM_DEFINITIONS[fb] and TOTEM_DEFINITIONS[fb].buff;
-                        totemState[i].locallyVerified = true; totemState[i].localVerifyTime = currentTime;
+                        totemState[i].locallyVerified = not nampowerEnabled; totemState[i].localVerifyTime = currentTime;
                         totemState[i].unitId = nil; totemPositions[totem.element] = nil;
                         lastTotemCastTime = currentTime;
                         if not nampowerEnabled then return end
@@ -1120,7 +1195,7 @@ local function DropTotems()
                 if castSubmitted then RegisterPendingCast(totem.element, totem.spell) end
                 PrintMessage("Casting "..totem.spell..".");
                 if castSubmitted then
-                    totemState[i].locallyVerified = true; totemState[i].localVerifyTime = currentTime;
+                    totemState[i].locallyVerified = not nampowerEnabled; totemState[i].localVerifyTime = currentTime;
                     totemState[i].unitId = nil; totemPositions[totem.element] = nil;
                     lastTotemCastTime = currentTime;
                     if not nampowerEnabled then return end
@@ -1591,6 +1666,28 @@ SlashCmdList["STCHECKSUPERWOW"]=function()
     end
 end
 
+SLASH_STCHECKNAMPOWER1="/stchecknp";
+SlashCmdList["STCHECKNAMPOWER"]=function()
+    -- Re-detect on demand so this command reports the live DLL state rather
+    -- than only the result captured during PLAYER_LOGIN.
+    if DetectNampower() then
+        BuildSpellIndex();
+        ST_EnableNampowerCastConfirmation();
+        local indexedTotems = 0;
+        for spellId, spellName in pairs(ST_SpellCastIdToTotem) do
+            indexedTotems = indexedTotems + 1;
+        end
+        DEFAULT_CHAT_FRAME:AddMessage("=== Nampower Detected === v"..tostring(nampowerVersion));
+        DEFAULT_CHAT_FRAME:AddMessage("  Multi-totem /stbuff: Enabled");
+        DEFAULT_CHAT_FRAME:AddMessage("  Cast confirmation: "..(ST_NampowerCastFrame and "Active" or "Inactive"));
+        DEFAULT_CHAT_FRAME:AddMessage("  Indexed totem spell IDs: "..tostring(indexedTotems));
+    else
+        DEFAULT_CHAT_FRAME:AddMessage("=== Nampower NOT Detected ===");
+        DEFAULT_CHAT_FRAME:AddMessage("  /stbuff will cast one eligible totem per click.");
+        DEFAULT_CHAT_FRAME:AddMessage("  Enable the Nampower DLL in your launcher, then restart the game.");
+    end
+end
+
 SLASH_STTOTEMPOS1="/sttotempos";
 SlashCmdList["STTOTEMPOS"]=function()
     DEFAULT_CHAT_FRAME:AddMessage("=== Totem Positions ===");
@@ -1638,7 +1735,7 @@ local function PrintUsage()
     DEFAULT_CHAT_FRAME:AddMessage("  /stf (follow) /stl (set follow target) /stchainheal");
     DEFAULT_CHAT_FRAME:AddMessage("  /stantidisease /stantipoison /sthybrid /stdelay /stpets /stauto");
     DEFAULT_CHAT_FRAME:AddMessage("  /stws /stls /stes (shield type)");
-    DEFAULT_CHAT_FRAME:AddMessage("  /streport /stmenu");
+    DEFAULT_CHAT_FRAME:AddMessage("  /streport /stmenu /stchecksw /stchecknp");
     DEFAULT_CHAT_FRAME:AddMessage("  EARTH: /stsoe /stss /sttremor /ststoneclaw /stearthbind");
     DEFAULT_CHAT_FRAME:AddMessage("  FIRE:  /stft /stfrr /stfirenova /stsearing /stmagma");
     DEFAULT_CHAT_FRAME:AddMessage("  AIR:   /stwf /stgoa /stnr /stgrounding /stsentry /stwindwall /sttranquil");
