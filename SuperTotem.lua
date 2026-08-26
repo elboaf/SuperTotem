@@ -165,6 +165,7 @@ local spellIdToTotem   = {};
 local spellNameToIndex = {};
 ST_LocalizedSpellNameToCanonical = {};
 ST_CanonicalToLocalizedSpellName = {};
+ST_SpellCastIdToTotem = {};
 
 -- Defined below with the rest of the icon metadata.  Totem spell textures are
 -- locale-independent, so they are the bridge between localized spellbook names
@@ -277,6 +278,7 @@ local function BuildSpellIndex()
     spellNameToIndex       = {};
     ST_LocalizedSpellNameToCanonical = {};
     ST_CanonicalToLocalizedSpellName = {};
+    ST_SpellCastIdToTotem = {};
     weaponImbueNameToIndex = {};
     -- Don't wipe serverImbueNameToCanonical — it's pre-seeded with known server names.
     -- Just add any spellbook names we find on top.
@@ -367,6 +369,16 @@ local function BuildSpellIndex()
                         break;
                     end
                 end
+            end
+        end
+
+        -- Nampower exposes the numeric spell ID for a localized spellbook name.
+        -- Cache it so SPELL_CAST_EVENT can confirm successful casts without
+        -- depending on the language of the spawned totem unit's name.
+        if spellIdToTotem[i] and GetSpellSlotTypeIdForName then
+            local slot, bookType, castSpellId = GetSpellSlotTypeIdForName(n);
+            if castSpellId and castSpellId ~= 0 then
+                ST_SpellCastIdToTotem[castSpellId] = spellIdToTotem[i];
             end
         end
         i = i + 1;
@@ -610,6 +622,32 @@ function ST_RecordTotemCastAttempt(element, spellName, castTime)
             break;
         end
     end
+end
+
+function ST_EnableNampowerCastConfirmation()
+    if ST_NampowerCastFrame then return end
+    ST_NampowerCastFrame = CreateFrame("Frame");
+    ST_NampowerCastFrame:RegisterEvent("SPELL_CAST_EVENT");
+    ST_NampowerCastFrame:SetScript("OnEvent", function()
+        local success = arg1;
+        local spellId = arg2;
+        if success ~= 1 then return end
+        local spellName = ST_SpellCastIdToTotem[spellId];
+        local def = spellName and TOTEM_DEFINITIONS[spellName];
+        if not def then return end
+
+        for i, totem in ipairs(totemState) do
+            if totem.element == def.element and totem.locallyVerified and totem.spell == spellName then
+                totemState[i].serverVerified = true;
+                -- Keep the pending entry when SuperWoW is active so its later
+                -- unit event can still attach the GUID and position.
+                if not superwowEnabled then pendingCastByElement[def.element] = nil end
+                ST_StartVerifiedTotemTimer(totemState[i]);
+                PrintMessage(spellName.." confirmed by Nampower.");
+                break;
+            end
+        end
+    end);
 end
 
 local swFrame = CreateFrame("Frame")
@@ -1858,6 +1896,10 @@ local function OnEvent()
         -- Match Nampower-aware addons by detecting after the client and addons
         -- have finished loading, when GetNampowerVersion is guaranteed visible.
         if DetectNampower() then
+            -- Rebuild now that Nampower's spell-ID helpers are guaranteed to be
+            -- available, then listen for authoritative cast-success events.
+            BuildSpellIndex();
+            ST_EnableNampowerCastConfirmation();
             DEFAULT_CHAT_FRAME:AddMessage("SuperTotem: Nampower v"..nampowerVersion.." detected - multi-totem /stbuff enabled.");
         else
             DEFAULT_CHAT_FRAME:AddMessage("SuperTotem: Nampower not detected - /stbuff casts one eligible totem per click.");
