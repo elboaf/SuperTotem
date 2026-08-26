@@ -1,28 +1,14 @@
 # SuperTotem
+<img width="336" height="64" alt="WoW_26-08-26 (3)" src="https://github.com/user-attachments/assets/39f10b7d-8916-4150-a547-09a24fa2efd8" />
 
 A totem and shield manager for Shaman on vanilla WoW 1.12 (interface 11200). Designed for use with [SuperWoW](https://github.com/balakethelock/SuperWoW), though it falls back to buff-based detection without it.
-
----
-
-## Changelog
-
-### v1.0.4.4
-- **Weapon imbue tracking** — A 5th icon appears on the totem bar showing your current mainhand weapon imbue. The icon accurately reflects whatever imbue is applied to your weapon at all times, including pre-enchanted weapons you equip mid-session. Hover to open a flyout for manual selection; left-click to recast the configured imbue.
-- **Auto weapon imbue** — New `W` toggle in the settings row. When enabled, the addon automatically reapplies your configured imbue when it expires (same pattern as auto shield). The configured imbue is selected via a flyout on the `W` toggle.
-- **Missing imbue glow** — When auto imbue is enabled and no imbue is detected on your mainhand, the imbue icon displays an animated glow (via DoiteGlow) matching the visual style used by ShamanWeaponEnchant.
-- **Tick bar** — Periodic totems (Tremor, Earthbind, Magma, Healing Stream, Mana Spring, Poison Cleansing, Disease Cleansing, Stoneclaw) now show a thin sweep bar at the bottom of their icon indicating time until the next pulse.
-- **Spellbook index cache** (`BuildSpellIndex`) — The spellbook is now scanned once at load and on `SPELLS_CHANGED`, building O(1) lookup tables for all totem and imbue spells. Eliminates repeated per-frame and per-cast spellbook scans from `IsOnCooldown`, `ShowCooldownOnMain`, `GetTotemDuration`, and `ShowSpellTip`.
-- **Pending cast queue** (`pendingCastByElement`) — Totem spawn detection now uses an element-keyed pending cast table written at every `BPCast` and `OnExternalTotemCast` site. `UNIT_MODEL_CHANGED` matches the spawning unit against the pending entry rather than scanning for any unverified slot, eliminating ambiguous matches when two totems spawn close together.
-- **Weapon imbue identification** — Imbue spells are identified by icon texture rather than spell name, making detection server-name-agnostic (`"Windfury 4"`, `"Windfury Weapon"`, etc. all resolve correctly). `GetWeaponEnchantInfo("player")` is used for live icon updates; a pre-seeded ranked-name map covers all known server variants.
-- **DoiteGlow bundled** — `libs/DoiteGlow.lua` is now shipped with SuperTotem. Place `IconAlert.tga` and `IconAlertAnts.tga` in the `Textures/` folder.
-- **`GetSpellDuration` removed** — On some server builds this API returns remaining buff time rather than base spell duration, causing wildly incorrect timer values. Duration is now sourced entirely from the internal `TOTEM_DURATIONS` table, consistent with SNS.
-
----
 
 ## Requirements
 
 - Vanilla WoW 1.12 client
 - **SuperWoW** (strongly recommended) — enables GUID-based totem confirmation, position tracking, range checking, and instant destruction detection. Without it the addon falls back to buff polling, which cannot detect totems that don't apply a buff (e.g. Grounding, Fire Nova, Earthbind).
+- **Nampower** (optional) — automatically detected through `GetNampowerVersion()`. With it, one `/stbuff` click queues all currently eligible missing totems at once.
+- **pfUI** (optional) — when enabled, SuperTotem uses pfUI's styled and positioned `GameTooltip`; otherwise it uses its original standalone tooltip.
 
 ---
 
@@ -40,8 +26,6 @@ SuperTotem/
     IconAlert.tga
     IconAlertAnts.tga
 ```
-
----
 
 ## The Totem Bar
 
@@ -134,7 +118,7 @@ All fallback settings are saved between sessions.
 |---|---|
 | `/st` or `/supertotem` | Print usage help |
 | `/stmenu` | Toggle the totem bar |
-| `/stbuff` | Drop all configured totems (main macro to bind) |
+| `/stbuff` | Drop eligible configured totems (one per click normally; all eligible missing totems per click with Nampower) |
 | `/stfirebuff` | Drop only the fire totem |
 | `/streport` | Report current totem status to party chat |
 
@@ -206,6 +190,7 @@ All fallback settings are saved between sessions.
 | Command | Description |
 |---|---|
 | `/stchecksw` | Check SuperWoW availability and version |
+| `/stchecknp` | Check Nampower availability, version, multi-totem mode, and cast confirmation status |
 | `/sttotempos` | Print current tracked totem positions |
 | `/stcheckbuffs` | Print active totem buff status |
 | `/stl [name]` | Set follow target by name |
@@ -213,21 +198,30 @@ All fallback settings are saved between sessions.
 
 ---
 
-## Supported Totems
+## Changelog
 
-**Earth:** Strength of Earth, Stoneskin, Tremor, Stoneclaw, Earthbind
+### v1.0.4.8
+- **Quiet macro status** — Removed the routine `Totems: OUT OF RANGE - redropping` and `Totems: ACTIVE` chat announcements. Range detection and redropping are unchanged, and the details remain available when debug mode is enabled.
 
-**Fire:** Flametongue, Frost Resistance, Fire Nova, Searing, Magma
+### v1.0.4.7
+- **Draggable bar scaling** — A matching percentage control appears above the top-right corner on mouseover. Drag it horizontally to scale the entire visible totem bar from 50% to 200%; the selected size is saved per character.
 
-**Air:** Windfury, Grace of Air, Nature Resistance, Grounding, Sentry, Windwall, Tranquil Air
+### v1.0.4.6
+- **pfUI tooltip integration** — Detects pfUI when loaded and uses its shared, styled `GameTooltip` plus pfUI's configured default anchoring for totem, imbue, toggle, and range tooltips. Without pfUI, SuperTotem keeps using its private tooltip frame.
 
-**Water:** Mana Spring, Healing Stream, Fire Resistance, Poison Cleansing, Disease Cleansing
+### v1.0.4.5
+- **Nampower multi-cast** — Detects the Nampower client mod at load. With Nampower, `/stbuff` submits every totem that the existing state, timer, range, cooldown, fallback, disabled-slot, and cleansing checks consider eligible; without it, the original one-totem-per-click behavior is unchanged.
+- **Cooldown snapshot** — Nampower multi-cast snapshots spell readiness before the first cast so its global cooldown cannot incorrectly suppress later eligible totems in the same `/stbuff` click.
+
+### v1.0.4.4
+- **Weapon imbue tracking** — A 5th icon appears on the totem bar showing your current mainhand weapon imbue. The icon accurately reflects whatever imbue is applied to your weapon at all times, including pre-enchanted weapons you equip mid-session. Hover to open a flyout for manual selection; left-click to recast the configured imbue.
+- **Auto weapon imbue** — New `W` toggle in the settings row. When enabled, the addon automatically reapplies your configured imbue when it expires (same pattern as auto shield). The configured imbue is selected via a flyout on the `W` toggle.
+- **Missing imbue glow** — When auto imbue is enabled and no imbue is detected on your mainhand, the imbue icon displays an animated glow (via DoiteGlow) matching the visual style used by ShamanWeaponEnchant.
+- **Tick bar** — Periodic totems (Tremor, Earthbind, Magma, Healing Stream, Mana Spring, Poison Cleansing, Disease Cleansing, Stoneclaw) now show a thin sweep bar at the bottom of their icon indicating time until the next pulse.
+- **Spellbook index cache** (`BuildSpellIndex`) — The spellbook is now scanned once at load and on `SPELLS_CHANGED`, building O(1) lookup tables for all totem and imbue spells. Eliminates repeated per-frame and per-cast spellbook scans from `IsOnCooldown`, `ShowCooldownOnMain`, `GetTotemDuration`, and `ShowSpellTip`.
+- **Pending cast queue** (`pendingCastByElement`) — Totem spawn detection now uses an element-keyed pending cast table written at every `BPCast` and `OnExternalTotemCast` site. `UNIT_MODEL_CHANGED` matches the spawning unit against the pending entry rather than scanning for any unverified slot, eliminating ambiguous matches when two totems spawn close together.
+- **Weapon imbue identification** — Imbue spells are identified by icon texture rather than spell name, making detection server-name-agnostic (`"Windfury 4"`, `"Windfury Weapon"`, etc. all resolve correctly). `GetWeaponEnchantInfo("player")` is used for live icon updates; a pre-seeded ranked-name map covers all known server variants.
+- **DoiteGlow bundled** — `libs/DoiteGlow.lua` is now shipped with SuperTotem. Place `IconAlert.tga` and `IconAlertAnts.tga` in the `Textures/` folder.
+- **`GetSpellDuration` removed** — On some server builds this API returns remaining buff time rather than base spell duration, causing wildly incorrect timer values. Duration is now sourced entirely from the internal `TOTEM_DURATIONS` table, consistent with SNS.
 
 ---
-
-## Notes
-
-- Settings are saved per-character in `SuperTotemDB` via the WoW SavedVariables system.
-- The addon hooks `CastSpellByName`, `CastSpell`, and `UseAction` globally to detect totem and imbue casts made outside the addon (keybinds, macros, other addons).
-- With SuperWoW, totem destruction is detected via `UnitExists` polling (up to 2 second latency). The bar timer clears as soon as destruction is detected.
-- Totems with cooldowns (Grounding, Fire Nova, Earthbind) are skipped during drops if on cooldown, allowing the remaining elements to drop without waiting.
